@@ -25,6 +25,10 @@ repository that has the site in the directory `www`.
 
    `COMMIT` is the full commit ID of a release. `KEY` is the public key of the
    maintainer. A development deployment can omit the key.
+   This repository has a small test page in `www/`. To test the connector
+   before you have a site, use `--set repository=https://github.com/klokast/klokast-static`.
+   Later, `kk connector update static-site --commit COMMIT --set repository=URL`
+   changes it to your site.
 2. In Cloudflare, make one tunnel for this site. Add one published application
    route: your hostname, an empty path, the type HTTP and the URL
    `http://127.0.0.1:8080`. Keep exactly one proxied CNAME of the hostname, to
