@@ -1,0 +1,67 @@
+#!/sbin/openrc-run
+description="A static website from a public Git repository, behind a Cloudflare Tunnel"
+
+libexec=/usr/local/libexec/static-site
+run=/run/static-site
+
+depend() {
+    need klokast-storage net
+}
+
+# start_daemon NAME USER PROGRAM [ARGUMENT]...: a daemon that stops in its first 3 seconds fails
+# the start, and thus the image qualification.
+start_daemon() {
+    daemon="$1"
+    user="$2"
+    program="$3"
+    shift 3
+    ebegin "Starting $daemon"
+    start-stop-daemon --start --background --wait 3000 --make-pidfile --pidfile "$run/$daemon.pid" \
+        --user "$user" --exec "$program" -- "$@"
+    eend $?
+}
+
+start() {
+    . /etc/klokast-app.conf
+    if [ -z "${KLOKAST_DATA_DIR:-}" ]; then
+        eerror "The VM has no data disk: KLOKAST_DATA_DIR is empty"
+        return 1
+    fi
+    ebegin "Loading the filter"
+    nft --define gateway="$KLOKAST_GATEWAY" --file /etc/static-site.nft
+    eend $? || return 1
+    # The publisher writes the site and the web server only reads it; only cloudflared reads the token.
+    install -d -m 0755 "$run"
+    install -d -o nobody -g nobody -m 0755 "$run/publisher" "$KLOKAST_DATA_DIR/site" "$KLOKAST_DATA_DIR/site/trees"
+    install -d -o cloudflared -g cloudflared -m 0700 "$run/tunnel" "$KLOKAST_DATA_DIR/tunnel"
+    # Before the first publication, `current` names an empty directory: each page is then 404.
+    if [ ! -e "$KLOKAST_DATA_DIR/site/current" ]; then
+        install -d -o nobody -g nobody -m 0755 "$KLOKAST_DATA_DIR/site/trees/empty"
+        ln -sfn trees/empty "$KLOKAST_DATA_DIR/site/current"
+    fi
+    start_daemon web darkhttpd /usr/bin/darkhttpd "$KLOKAST_DATA_DIR/site/current" \
+        --addr 127.0.0.1 --port 8080 --no-listing --no-server-id \
+        --header 'X-Content-Type-Options: nosniff' --header "Content-Security-Policy: frame-ancestors 'self'" || return 1
+    export SITE_DIR="$KLOKAST_DATA_DIR/site" STATUS_FILE="$run/publisher/status" \
+        REPOSITORY="${KLOKAST_FEATURE_REPOSITORY:-}" BRANCH="${KLOKAST_FEATURE_BRANCH:-}" \
+        SOURCE_DIR="${KLOKAST_FEATURE_SOURCE_DIR:-}"
+    # In the foreground, so that the console of the build shows a wrong parameter.
+    "$libexec/publisher" check || return 1
+    start_daemon publisher nobody "$libexec/publisher" || return 1
+    start_daemon operations cloudflared /usr/bin/nc -lk -p 7700 -e "$libexec/operation" || return 1
+    ebegin "Starting the supervisor of the tunnel"
+    supervise-daemon "$RC_SVCNAME" --start --pidfile "$run/tunnel-supervisor.pid" \
+        --respawn-delay 5 --respawn-max 0 --user cloudflared "$libexec/tunnel"
+    eend $?
+}
+
+stop() {
+    ebegin "Stopping the tunnel"
+    supervise-daemon "$RC_SVCNAME" --stop --pidfile "$run/tunnel-supervisor.pid"
+    eend $?
+    for daemon in operations publisher web; do
+        ebegin "Stopping $daemon"
+        start-stop-daemon --stop --pidfile "$run/$daemon.pid" --retry TERM/10/KILL/5
+        eend $?
+    done
+}

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Run the Cloudflare Tunnel with the token of the data disk, as `cloudflared`. supervise-daemon
+# starts it again when it stops: cloudflared stops when the DNS does not answer, for example
+# after a power cut while the router of the home still starts, and when the operation
+# `tunnel-token` replaces the token.
+set -eu
+. /etc/klokast-app.conf
+token="$KLOKAST_DATA_DIR/tunnel/token"
+log=/run/static-site/tunnel/log
+# Without a token there is no tunnel: wait for the operation.
+while [ ! -s "$token" ]; do sleep 2; done
+# /run is in memory: keep at most two logs of 1 MiB.
+if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then mv "$log" "$log.1"; fi
+# The operation stops this process by its number, which `exec` keeps.
+# --post-quantum permits only a post-quantum key exchange, over QUIC on UDP 7844.
+echo $$ >/run/static-site/tunnel/pid
+exec /usr/bin/cloudflared tunnel --no-autoupdate --loglevel warn --metrics 127.0.0.1:8081 --grace-period 5s \
+    run --post-quantum --token-file "$token" >>"$log" 2>&1

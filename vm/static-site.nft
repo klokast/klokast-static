@@ -1,0 +1,36 @@
+# The filter of the VM. In: only the operations of the controllers, from the Tailnet, and the peer
+# transport of Tailscale. Out: the Git host for the publisher, the Cloudflare edge for
+# cloudflared, and Tailscale. The service loads it before it starts a program.
+flush ruleset
+table inet filter {
+	chain input {
+		type filter hook input priority 0; policy drop;
+		# Another account of the VM cannot send an operation.
+		iifname "lo" tcp dport 7700 drop
+		iifname "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+		ip protocol icmp accept
+		meta l4proto ipv6-icmp accept
+		iifname "tailscale0" tcp dport 7700 accept
+		iifname "eth0" udp dport 41641 accept
+	}
+	chain forward {
+		type filter hook forward priority 0; policy drop;
+	}
+	chain output {
+		type filter hook output priority 0; policy drop;
+		ct state established,related accept
+		# The routes of the tunnel come from the Cloudflare account. This rule limits them to the web
+		# server (8080); 8081 is the state of cloudflared itself.
+		oifname "lo" meta skuid "cloudflared" tcp dport != { 8080, 8081 } drop
+		oifname "lo" meta skuid "cloudflared" meta l4proto != tcp drop
+		oifname "lo" accept
+		ip daddr $gateway udp dport 53 meta skuid { "root", "nobody", "cloudflared" } accept
+		ip daddr $gateway tcp dport 53 meta skuid { "root", "nobody", "cloudflared" } accept
+		oifname "eth0" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } drop
+		oifname "eth0" tcp dport 443 meta skuid { "root", "nobody" } accept
+		oifname "eth0" udp dport 7844 meta skuid "cloudflared" accept
+		oifname "eth0" udp dport { 3478, 41641 } meta skuid "root" accept
+	}
+}

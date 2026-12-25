@@ -1,0 +1,97 @@
+#!/bin/sh
+# The entry point of the operations (doc/connectors.md#operations in klokast/klokast-box): nc runs
+# it as `cloudflared` for each connection, with the connection as stdin, stdout and stderr. The
+# first line is the operation, the rest is its input. The last line of a success is `ok`.
+set -u
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+. "${STATIC_SITE_CONF:-/etc/klokast-app.conf}"
+tunnel="$KLOKAST_DATA_DIR/tunnel"
+run="${STATIC_SITE_RUN:-/run/static-site}"
+deadline=90
+
+ready() { wget -q -T 3 -O /dev/null http://127.0.0.1:8081/ready 2>/dev/null; }
+
+last_lines() {
+    if [ -s "$run/tunnel/log" ]; then tail -n 5 "$run/tunnel/log"; else echo '(cloudflared wrote no line)'; fi
+}
+
+# Stop the running cloudflared; supervise-daemon starts it again with the current token. Return 1
+# when it does not stop: its answer to `ready` would then be for the previous token.
+restart() {
+    [ ! -f "$run/tunnel/log" ] || mv "$run/tunnel/log" "$run/tunnel/log.1"
+    pid=$(cat "$run/tunnel/pid" 2>/dev/null) || return 0
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = cloudflared ] || return 0
+    kill -TERM "$pid" || return 1
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+        [ "$waited" -lt 20 ] || { echo 'The previous cloudflared does not stop.'; return 1; }
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+connected() {
+    waited=0
+    while [ "$waited" -lt "$deadline" ]; do
+        if ready; then return 0; fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
+tunnel_token() {
+    # Command substitution removes the line end. printf is a builtin, so the value is in no argument list.
+    value=$(head -c 4097)
+    case "$value" in *[!A-Za-z0-9+/=]*) value= ;; esac
+    if ! printf '%s' "$value" | base64 -d 2>/dev/null | grep -Eq '^\{.*"t" *: *"[0-9a-f-]{36}".*\}$'; then
+        echo 'This is not a tunnel token. Give only the value that starts with eyJ in the install command of Cloudflare.'
+        return 1
+    fi
+    exec 9>"$tunnel/lock"
+    flock -n 9 || { echo 'Another tunnel-token operation runs now.'; return 1; }
+    rm -f "$tunnel/token.old"
+    [ ! -s "$tunnel/token" ] || cp "$tunnel/token" "$tunnel/token.old" || return 1
+    printf '%s\n' "$value" >"$tunnel/token.new" && mv "$tunnel/token.new" "$tunnel/token" && sync || return 1
+    if restart && connected; then
+        rm -f "$tunnel/token.old"
+        echo 'The VM keeps the token, and the tunnel is connected to Cloudflare.'
+        return 0
+    fi
+    echo "The tunnel did not connect to Cloudflare in $deadline seconds. The last lines of cloudflared:"
+    last_lines
+    if [ -s "$tunnel/token.old" ]; then
+        mv "$tunnel/token.old" "$tunnel/token"
+        echo 'The VM uses the previous token again.'
+    else
+        rm -f "$tunnel/token"
+        echo 'The VM does not keep the token.'
+    fi
+    restart
+    return 1
+}
+
+status() {
+    echo "Site: $(cat "$run/publisher/status" 2>/dev/null || echo 'the publisher made no report yet')"
+    if [ -s "$KLOKAST_DATA_DIR/site/commit" ]; then
+        echo "Commit in service: $(cat "$KLOKAST_DATA_DIR/site/commit")"
+    else
+        echo 'Commit in service: none'
+    fi
+    if [ ! -s "$tunnel/token" ]; then
+        echo "Tunnel: no token. Run: kk app static-site tunnel-token"
+    elif ready; then
+        echo 'Tunnel: connected to Cloudflare'
+    else
+        echo 'Tunnel: not connected to Cloudflare. The last lines of cloudflared:'
+        last_lines
+    fi
+}
+
+IFS= read -r name || name=
+case "$name" in
+    tunnel-token) tunnel_token && echo ok ;;
+    status) status && echo ok ;;
+    *) echo 'This VM does not have that operation.' ;;
+esac

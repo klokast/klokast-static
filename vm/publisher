@@ -1,0 +1,136 @@
+#!/bin/sh
+# Publish one directory of a public Git branch as the root of the web server. The service
+# static-site starts it as `nobody`, with SITE_DIR (on the data disk), STATUS_FILE, REPOSITORY,
+# BRANCH and SOURCE_DIR in its environment.
+#
+# Each minute it reads the commit of the branch. For a new commit it makes a complete, checked
+# tree in SITE_DIR/trees, then moves the link SITE_DIR/current to it in one rename. A visitor
+# thus never sees a partial site, and a refused commit leaves the last good site in place.
+set -u
+umask 022
+
+# The checks of one tree. The data disk of 1 GiB holds the old tree, the pack, the archive and
+# the new tree at the same time.
+MAX_FILE=2097152
+MAX_TREE=167772160
+INTERVAL=60
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# The operation `status` shows this line. It goes in one rename, for a reader at any moment.
+report() {
+    printf '%s %s\n' "$(now)" "$*" >"$STATUS_FILE.new" && mv "$STATUS_FILE.new" "$STATUS_FILE"
+}
+
+# No credential, no local configuration, only HTTPS; a bound on the pack and on the memory.
+git_public() {
+    (
+        ulimit -f $((MAX_TREE / 512))
+        ulimit -v 393216
+        export GIT_ALLOW_PROTOCOL="${GIT_ALLOW_PROTOCOL:-https}" GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent
+        exec timeout 600 git -c http.sslVersion=tlsv1.3 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+            -c core.hooksPath=/dev/null -c pack.threads=1 "$@"
+    )
+}
+
+valid_configuration() {
+    printf '%s\n' "$REPOSITORY" | grep -Eqx 'https://[A-Za-z0-9.-]+(/[A-Za-z0-9._-]+)+' ||
+        { echo "the parameter repository is not an HTTPS URL without a user: '$REPOSITORY'"; return 1; }
+    { printf '%s\n' "$BRANCH" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._/-]*' && git check-ref-format "refs/heads/$BRANCH"; } ||
+        { echo "the parameter branch is not a branch name: '$BRANCH'"; return 1; }
+    printf '%s\n' "$SOURCE_DIR" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*' ||
+        { echo "the parameter source-dir is not a directory of the repository: '$SOURCE_DIR'"; return 1; }
+}
+
+# Check the list of `git ls-tree -r -l`, before a file is unpacked: MODE TYPE OBJECT SIZE<tab>PATH.
+# Git quotes an unusual path, so the first character of its first segment refuses it.
+check_list() {
+    awk -F '\t' -v max_file="$MAX_FILE" -v max_tree="$MAX_TREE" '
+        function refuse(text) { print text; bad = 1; exit 1 }
+        {
+            split($1, entry, " +"); path = $2
+            if (NF != 2) refuse("refused path: " $0)
+            if (entry[1] != "100644" && entry[1] != "100755") refuse("not a regular file (mode " entry[1] "): " path)
+            count = split(path, segment, "/")
+            for (i = 1; i <= count; i++) {
+                if (i == 1 && count > 1 && segment[i] == ".well-known") continue
+                if (segment[i] !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || length(segment[i]) > 128) refuse("refused path: " path)
+            }
+            if (entry[4] + 0 <= 0) refuse("empty file: " path)
+            if (entry[4] + 0 > max_file) refuse("larger than " max_file " bytes: " path)
+            total += entry[4]
+            if (total > max_tree) refuse("the site is larger than " max_tree " bytes")
+        }
+        END { if (!bad && NR == 0) { print "the directory has no file"; exit 1 } }' "$1"
+}
+
+check_html() {
+    find "$1" -type f \( -iname '*.html' -o -iname '*.htm' \) >"$1.html" || return 1
+    while IFS= read -r page; do
+        head -c 16384 "$page" | grep -Eiq '<!doctype[[:space:]]+html|<html([[:space:]>]|$)' ||
+            { echo "not an HTML page: ${page#"$1"/}"; return 1; }
+    done <"$1.html"
+}
+
+# Print the reason and return 1 for a failure that can end by itself (the network), 2 for a
+# commit that stays refused.
+publish() {
+    work="$SITE_DIR/work"
+    rm -rf "$work" && mkdir -p "$work" "$SITE_DIR/trees" || return 1
+    git_public init --quiet --bare "$work/git" 2>&1 || return 1
+    git_public -C "$work/git" fetch --quiet --depth 1 --no-tags "$REPOSITORY" "refs/heads/$BRANCH" 2>&1 || return 1
+    commit=$(git_public -C "$work/git" rev-parse --verify 'FETCH_HEAD^{commit}' 2>&1) || { echo "$commit"; return 1; }
+    git_public -C "$work/git" ls-tree -r -l "$commit:$SOURCE_DIR" >"$work/list" 2>"$work/error" ||
+        { echo "no directory $SOURCE_DIR in the commit: $(cat "$work/error")"; return 2; }
+    check_list "$work/list" || return 2
+    tree=$(mktemp -d "$SITE_DIR/trees/XXXXXX") || return 1
+    git_public -C "$work/git" archive --format=tar -o "$work/site.tar" "$commit:$SOURCE_DIR" 2>&1 || return 1
+    tar -x -f "$work/site.tar" -C "$tree" 2>&1 || return 1
+    check_html "$tree" || return 2
+    rm -f "$tree.html"
+    chmod -R u=rwX,go=rX "$tree" || return 1
+    # The visitors see the old tree until this rename, then the complete new one.
+    ln -sfn "trees/${tree##*/}" "$SITE_DIR/current.new" && mv -T "$SITE_DIR/current.new" "$SITE_DIR/current" || return 1
+    printf '%s\n' "$commit" >"$SITE_DIR/commit"
+}
+
+# Delete each tree that `current` does not name, and the work directory.
+clean() {
+    live=$(readlink "$SITE_DIR/current" 2>/dev/null)
+    for path in "$SITE_DIR"/trees/*; do
+        [ "trees/${path##*/}" = "$live" ] || rm -rf "$path"
+    done
+    rm -rf "$SITE_DIR/work"
+}
+
+# One check of the branch. `seen` is the last commit that was published or refused in this run,
+# so a start always publishes again: a parameter can have a new value for the same commit.
+cycle() {
+    head=$(git_public ls-remote --exit-code "$REPOSITORY" "refs/heads/$BRANCH" 2>&1) ||
+        { report "failed: cannot read the branch $BRANCH of $REPOSITORY: ${head:-the branch does not exist}"; return 1; }
+    head=$(printf '%s\n' "$head" | sed -n 's|^\([0-9a-f]\{40,64\}\)[[:space:]]refs/heads/.*|\1|p' | head -n 1)
+    [ "$head" != "$seen" ] || return 0
+    reason=$(publish)
+    result=$?
+    case "$result" in
+        0) seen=$(cat "$SITE_DIR/commit"); report "published: commit $seen of $REPOSITORY" ;;
+        2) seen=$head; report "refused: commit $head: $reason" ;;
+        *) report "failed: commit $head: $reason" ;;
+    esac
+    clean
+    return "$result"
+}
+
+seen=
+if ! problem=$(valid_configuration 2>&1); then
+    report "failed: $problem"
+    echo "$problem" >&2
+    exit 1
+fi
+case "${1:-loop}" in
+    check) ;;
+    once) cycle ;;
+    loop) while :; do cycle; sleep "$INTERVAL"; done ;;
+    *) echo "usage: publisher [check | once | loop]" >&2; exit 2 ;;
+esac
