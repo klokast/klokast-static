@@ -16,6 +16,8 @@ start_daemon() {
     program="$3"
     shift 3
     ebegin "Starting $daemon"
+    # start-stop-daemon opens this file as the user of the daemon.
+    install -o "$user" -m 0600 /dev/null "$run/$daemon.error"
     start-stop-daemon --start --background --wait 3000 --make-pidfile --pidfile "$run/$daemon.pid" \
         --stderr "$run/$daemon.error" --user "$user" --exec "$program" -- "$@"
     result=$?
