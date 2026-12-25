@@ -9,7 +9,7 @@ depend() {
 }
 
 # start_daemon NAME USER PROGRAM [ARGUMENT]...: a daemon that stops in its first 3 seconds fails
-# the start, and thus the image qualification.
+# the start, and thus the image qualification; the console then shows its error text.
 start_daemon() {
     daemon="$1"
     user="$2"
@@ -17,8 +17,10 @@ start_daemon() {
     shift 3
     ebegin "Starting $daemon"
     start-stop-daemon --start --background --wait 3000 --make-pidfile --pidfile "$run/$daemon.pid" \
-        --user "$user" --exec "$program" -- "$@"
-    eend $?
+        --stderr "$run/$daemon.error" --user "$user" --exec "$program" -- "$@"
+    result=$?
+    [ "$result" = 0 ] || cat "$run/$daemon.error" >&2
+    eend "$result"
 }
 
 start() {
