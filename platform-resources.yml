@@ -64,7 +64,8 @@ resources:
       tcp_ports: [443]
       udp_ports: [3478, 41641]
       rationale: >-
-        The Git host of the site. Tailscale control, relay and peer transport of
+        The Git host of the site. The root certificates that cloudflared
+        downloads before it connects. Tailscale control, relay and peer transport of
         the VM identity. The Platform restricts it to public destinations.
     - id: tunnel-egress
       type: wan_egress

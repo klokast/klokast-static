@@ -29,7 +29,9 @@ table inet filter {
 		ip daddr $gateway udp dport 53 meta skuid { "root", "nobody", "cloudflared" } accept
 		ip daddr $gateway tcp dport 53 meta skuid { "root", "nobody", "cloudflared" } accept
 		oifname "eth0" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } drop
-		oifname "eth0" tcp dport 443 meta skuid { "root", "nobody" } accept
+		# cloudflared downloads the root certificates of the edge from api.cftunnel.com before it
+		# connects. The addresses of that name change, so the rule names only the port.
+		oifname "eth0" tcp dport 443 meta skuid { "root", "nobody", "cloudflared" } accept
 		oifname "eth0" udp dport 7844 meta skuid "cloudflared" accept
 		oifname "eth0" udp dport { 3478, 41641 } meta skuid "root" accept
 	}

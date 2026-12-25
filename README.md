@@ -81,12 +81,12 @@ server does not list directories.
 | --- | --- | --- |
 | `darkhttpd` | `darkhttpd` | Only `127.0.0.1:8080` |
 | `publisher` | `nobody` | The Git host, TCP 443 |
-| `cloudflared` | `cloudflared` | The Cloudflare edge, UDP 7844, and `darkhttpd` |
+| `cloudflared` | `cloudflared` | The Cloudflare edge, UDP 7844; its certificates, TCP 443; `darkhttpd` |
 | `operation` | `cloudflared` | Only the state of `cloudflared` |
 
 - The nftables filter of the VM (`vm/static-site.nft`) enforces these flows. A
-  route that somebody adds in the Cloudflare account can thus reach only the
-  web server, not the home network.
+  route that somebody adds in the Cloudflare account can thus not reach the
+  home network. It can reach the web server, and public addresses on TCP 443.
 - `cloudflared` runs with `--post-quantum`: only a post-quantum key exchange,
   over QUIC. There is no fallback to TCP.
 - Alpine has `cloudflared` only in `edge/testing`, without security support. An
