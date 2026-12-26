@@ -58,10 +58,11 @@ the runner of the agent.
    ```
 
    `inspect` changes nothing. It shows what the connector can do, and gives the
-   values `approval` and `implementation` for the next commands.
+   value `approval` for `publish`. `publish` gives the value `implementation`,
+   the commit of `klokast-box` for the next step.
 5. **The agent**: get the declaration on each other controller, then open the
    declared network flows on `OWNER-BOX-ops`, then build and start the VM on
-   `BOX-ops`. The last command gives the ID of the job.
+   `BOX-ops`. `platform-connector-vm apply` gives the ID of the job.
 
    ```sh
    ansible/bin/platform-instance sync
