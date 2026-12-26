@@ -29,26 +29,29 @@ repository that has the site in the directory `www`.
    before you have a site, use `--set repository=https://github.com/klokast/klokast-static`.
    Later, `kk connector update static-site --commit COMMIT --set repository=URL`
    changes it to your site.
-2. In Cloudflare, make one tunnel for this site. Add one published application
-   route: your hostname, an empty path, the type HTTP and the URL
-   `http://127.0.0.1:8080`. Keep exactly one proxied CNAME of the hostname, to
-   the tunnel.
-3. Cloudflare shows an install command. Copy only its token, the value that
-   starts with `eyJ`. Do not run that command. Send the token to the VM; `kk`
-   reads it without echo:
+2. Publish it at your hostname. `kk` makes the tunnel, the DNS record and the
+   HTTPS settings in Cloudflare, and gives the token of the tunnel to the VM:
 
    ```sh
-   kk app static-site tunnel-token
+   kk connector public static-site www.example.com --redirect-apex
    ```
 
-   The operation succeeds only when the tunnel is connected to Cloudflare. If
-   it does not connect in 90 seconds, the VM returns to the previous token and
-   shows the error of `cloudflared`.
+   The command tells you how to make the short-lived Cloudflare API token that
+   it needs, and it asks before it changes something. See
+   [publish an application][publish]. Leave out `--redirect-apex` when
+   `example.com` must not redirect to `www.example.com`.
+
+The operation `tunnel-token` of the VM succeeds only when the tunnel is
+connected to Cloudflare. If it does not connect in 90 seconds, the VM returns
+to the previous token and shows the error of `cloudflared`. For a tunnel that
+you made in the dashboard, `kk app static-site tunnel-token` reads its token
+without echo.
 
 The VM keeps the token on its data disk, so an update of the VM needs no new
 token.
 
 [zone]: https://github.com/klokast/klokast-box/blob/main/doc/cloudflare.md#zone-setup
+[publish]: https://github.com/klokast/klokast-box/blob/main/doc/cloudflare.md#publish-an-application
 
 ## Use
 
