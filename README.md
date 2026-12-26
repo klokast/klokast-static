@@ -11,8 +11,40 @@ no login, SSH server or package manager.
 ## Install
 
 You need a box with the connectivity `edge-tunnel-ingress` in the Klokast
-Instance, a domain on Cloudflare ([zone setup][zone]), and a public Git
-repository that has the site in the directory `www`.
+Instance, and a domain on Cloudflare ([zone setup][zone]).
+
+### With an agent
+
+Ask the agent on your AI runner for a website, and give it the domain and the
+name of a new GitHub repository. The agent handles everything: it writes the
+site, pushes it, installs this connector and publishes each new version.
+
+**You must run these commands yourself, on your laptop.** They use your own
+GitHub and Cloudflare logins, and the agent does not have these logins:
+
+1. Create the repository. The VM reads it without a login, so it is public:
+
+   ```sh
+   gh repo create OWNER/NAME --public
+   ```
+2. Let the agent push to this repository, and to no other. `BOX-air` is the
+   runner of the agent:
+
+   ```sh
+   kk connector repo grant OWNER/NAME --runner BOX-air
+   ```
+3. When the agent tells you that the VM is installed, put the site on the
+   internet:
+
+   ```sh
+   kk connector public static-site www.example.com --redirect-apex
+   ```
+
+   This is step 2 of the next section.
+
+### Without an agent
+
+You need a public Git repository that has the site in the directory `www`.
 
 1. Add the connector:
 
@@ -36,8 +68,10 @@ repository that has the site in the directory `www`.
    kk connector public static-site www.example.com --redirect-apex
    ```
 
-   The command tells you how to make the short-lived Cloudflare API token that
-   it needs, and it asks before it changes something. See
+   The command opens the Cloudflare page where you make the short-lived API
+   token that it needs. This is the only page that you use there. If the
+   hostname has an old address, for example of a parking page, the command
+   replaces it. It shows each change and asks before it makes them. See
    [publish an application][publish]. Leave out `--redirect-apex` when
    `example.com` must not redirect to `www.example.com`.
 
