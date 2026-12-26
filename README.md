@@ -16,31 +16,78 @@ Instance, and a domain on Cloudflare ([zone setup][zone]).
 ### With an agent
 
 Ask the agent on your AI runner for a website, and give it the domain and the
-name of a new GitHub repository. The agent handles everything: it writes the
-site, pushes it, installs this connector and publishes each new version.
+name of a new GitHub repository. The agent handles everything, except four
+commands: **you must run these yourself, on your laptop.** They use your own
+GitHub and Cloudflare logins, and the agent does not have these logins.
 
-**You must run these commands yourself, on your laptop.** They use your own
-GitHub and Cloudflare logins, and the agent does not have these logins:
+The website https://www.sovi.live was made in this way. In the commands, `BOX`
+is the box of the website, `OWNER-BOX` is the platform owner, and `BOX-air` is
+the runner of the agent.
 
-1. Create the repository. The VM reads it without a login, so it is public:
+1. **You:** create the repository. The VM reads it without a login, so it is
+   public.
 
    ```sh
    gh repo create OWNER/NAME --public
    ```
-2. Let the agent push to this repository, and to no other. `BOX-air` is the
-   runner of the agent:
+2. **You:** let the agent push to this repository, and to no other.
 
    ```sh
    kk connector repo grant OWNER/NAME --runner BOX-air
    ```
-3. When the agent tells you that the VM is installed, put the site on the
-   internet:
+3. **The agent**, on the runner: write the site in the directory `www` of a
+   clone, and push it.
 
    ```sh
+   ~/src/klokast/klokast-box/klokast-dev/bin/runner-connector-key configure OWNER/NAME CLONE
+   git -C CLONE push -u origin main
+   ```
+4. **The agent**, on the controller `OWNER-BOX-ops`, in
+   `~/src/klokast/klokast-box`: check and publish the declaration.
+   `request.json` has the change:
+
+   ```json
+   {"action": "add", "name": "static-site", "boxes": ["BOX"],
+    "repository": "https://github.com/klokast/klokast-static", "commit": "COMMIT",
+    "features": {"repository": "https://github.com/OWNER/NAME"}}
+   ```
+
+   ```sh
+   ansible/bin/platform-connector inspect < request.json
+   ansible/bin/platform-connector publish --approval APPROVAL < request.json
+   ```
+
+   `inspect` changes nothing. It shows what the connector can do, and gives the
+   values `approval` and `implementation` for the next commands.
+5. **The agent**: get the declaration on each other controller, then open the
+   declared network flows on `OWNER-BOX-ops`, then build and start the VM on
+   `BOX-ops`. The last command gives the ID of the job.
+
+   ```sh
+   ansible/bin/platform-instance sync
+   ansible/bin/platform-apply network --json
+   ansible/bin/platform-connector-vm apply --app static-site --box BOX --commit IMPLEMENTATION
+   ansible/bin/platform-connector-vm status --operation JOB
+   ```
+6. **You:** get the newest `kk`, in your clone of `klokast-box`, and put the
+   site on the internet.
+
+   ```sh
+   git pull --ff-only
    kk connector public static-site www.example.com --redirect-apex
    ```
 
-   This is step 2 of the next section.
+   This is step 2 of the next section. Afterwards, delete the API token.
+7. **The agent**, on `OWNER-BOX-ops`, now and after each later push: publish
+   the newest commit. You need no command for a later version.
+
+   ```sh
+   ansible/bin/platform-connector operation --app static-site --operation publish
+   ansible/bin/platform-connector operation --app static-site --operation status
+   ```
+
+On your laptop, `kk connector add` does the steps 4 and 5 in one command, and
+`kk app static-site publish` does step 7.
 
 ### Without an agent
 
@@ -93,6 +140,10 @@ token.
   shows the result.
 - `kk app static-site status` shows the last result of the publisher, the
   commit in service and the state of the tunnel.
+
+Cloudflare and the browsers keep scripts, styles, fonts and pictures for up to
+4 hours, but not the HTML pages. When you change such a file, change also its
+address in the page, for example `style.css?v=2`.
 
 For a second website, install the connector again with a label, for example
 `static-site-shop`
