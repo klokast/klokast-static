@@ -354,7 +354,7 @@ class OperationTest(unittest.TestCase):
     def test_status_names_the_site_and_the_tunnel(self):
         answer = self.operate(b'status\n')
         self.assertIn('Commit in service: none', answer)
-        self.assertIn('Tunnel: no token. Run: kk app static-site tunnel-token', answer)
+        self.assertIn('Tunnel: no token. Send one with the operation tunnel-token.', answer)
         self.assertTrue(answer.endswith('\nok\n'))
         (self.root / 'data/site/commit').write_text('a' * 40)
         (self.run / 'publisher/status').write_text('2026-12-25T00:00:00Z published: commit a\n')

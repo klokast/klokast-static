@@ -84,7 +84,7 @@ publish() {
     waited=0
     while [ "$(sed -n 1p "$run/publisher/answer" 2>/dev/null)" != "$request" ]; do
         if [ "$waited" -ge "$publish_deadline" ]; then
-            echo "The publisher gave no result in $publish_deadline seconds. See later: kk app static-site status"
+            echo "The publisher gave no result in $publish_deadline seconds. See later with the operation status."
             return 1
         fi
         sleep 1
@@ -102,7 +102,7 @@ status() {
         echo 'Commit in service: none'
     fi
     if [ ! -s "$tunnel/token" ]; then
-        echo "Tunnel: no token. Run: kk app static-site tunnel-token"
+        echo "Tunnel: no token. Send one with the operation tunnel-token."
     elif ready; then
         echo 'Tunnel: connected to Cloudflare'
     else

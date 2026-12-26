@@ -60,6 +60,11 @@ token.
 - `kk app static-site status` shows the last result of the publisher, the
   commit in service and the state of the tunnel.
 
+For a second website, install the connector again with a label, for example
+`static-site-shop`
+([more than one installation](https://github.com/klokast/klokast-box/blob/main/doc/connectors.md#more-than-one-installation)).
+Use that name in place of `static-site` in each command.
+
 The VM asks the Git host only for `publish`, and at its start when the
 repository, the branch or the directory changed. A visit makes no request to
 the Git host.
