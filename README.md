@@ -2,8 +2,8 @@
 
 This is a [Klokast](https://github.com/klokast/klokast-box) connector. It
 installs `<box>-site`, one VM that serves a static website from a public Git
-repository through a Cloudflare Tunnel. A push to the branch is on the site
-after about one minute.
+repository through a Cloudflare Tunnel. After a push to the branch,
+`kk app static-site publish` puts it on the site.
 
 The box opens no port to the Internet: the tunnel is outbound only. The VM has
 no login, SSH server or package manager.
@@ -52,8 +52,14 @@ token.
 
 ## Use
 
-`kk app static-site status` shows the last result of the publisher, the commit
-in service and the state of the tunnel.
+- `kk app static-site publish` publishes the newest commit of the branch, and
+  shows the result.
+- `kk app static-site status` shows the last result of the publisher, the
+  commit in service and the state of the tunnel.
+
+The VM asks the Git host only for `publish`, and at its start when the
+repository, the branch or the directory changed. A visit makes no request to
+the Git host.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
@@ -82,7 +88,7 @@ server does not list directories.
 | `darkhttpd` | `darkhttpd` | Only `127.0.0.1:8080` |
 | `publisher` | `nobody` | The Git host, TCP 443 |
 | `cloudflared` | `cloudflared` | The Cloudflare edge, UDP 7844; its certificates, TCP 443; `darkhttpd` |
-| `operation` | `cloudflared` | Only the state of `cloudflared` |
+| `operation` | `cloudflared` | The state of `cloudflared`, and the queue of the publisher |
 
 - The nftables filter of the VM (`vm/static-site.nft`) enforces these flows. A
   route that somebody adds in the Cloudflare account can thus not reach the

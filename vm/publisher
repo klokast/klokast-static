@@ -3,9 +3,11 @@
 # static-site starts it as `nobody`, with SITE_DIR (on the data disk), STATUS_FILE, REPOSITORY,
 # BRANCH and SOURCE_DIR in its environment.
 #
-# Each minute it reads the commit of the branch. For a new commit it makes a complete, checked
-# tree in SITE_DIR/trees, then moves the link SITE_DIR/current to it in one rename. A visitor
-# thus never sees a partial site, and a refused commit leaves the last good site in place.
+# It asks the Git host only for a request in the named pipe QUEUE (the operation `publish`), and
+# at a start with another repository, branch or directory than the site in service. It makes a
+# complete, checked tree in SITE_DIR/trees, then moves the link SITE_DIR/current to it in one
+# rename. A visitor thus never sees a partial site, and a refused commit leaves the last good
+# site in place.
 set -u
 umask 022
 
@@ -13,7 +15,6 @@ umask 022
 # the new tree at the same time.
 MAX_FILE=2097152
 MAX_TREE=167772160
-INTERVAL=60
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -22,14 +23,17 @@ report() {
     printf '%s %s\n' "$(now)" "$*" >"$STATUS_FILE.new" && mv "$STATUS_FILE.new" "$STATUS_FILE"
 }
 
-# No credential, no local configuration, only HTTPS; a bound on the pack and on the memory.
+# git_public SECONDS ARGUMENT...: no credential, no local configuration, only HTTPS; a bound on
+# the time, the pack and the memory.
 git_public() {
     (
+        limit="$1"
+        shift
         ulimit -f $((MAX_TREE / 512))
         ulimit -v 393216
         export GIT_ALLOW_PROTOCOL="${GIT_ALLOW_PROTOCOL:-https}" GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 \
             GIT_CONFIG_GLOBAL=/dev/null HOME=/nonexistent
-        exec timeout 600 git -c http.sslVersion=tlsv1.3 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+        exec timeout "$limit" git -c http.sslVersion=tlsv1.3 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
             -c core.hooksPath=/dev/null -c pack.threads=1 "$@"
     )
 }
@@ -78,14 +82,14 @@ check_html() {
 publish() {
     work="$SITE_DIR/work"
     rm -rf "$work" && mkdir -p "$work" "$SITE_DIR/trees" || return 1
-    git_public init --quiet --bare "$work/git" 2>&1 || return 1
-    git_public -C "$work/git" fetch --quiet --depth 1 --no-tags "$REPOSITORY" "refs/heads/$BRANCH" 2>&1 || return 1
-    commit=$(git_public -C "$work/git" rev-parse --verify 'FETCH_HEAD^{commit}' 2>&1) || { echo "$commit"; return 1; }
-    git_public -C "$work/git" ls-tree -r -l "$commit:$SOURCE_DIR" >"$work/list" 2>"$work/error" ||
+    git_public 60 init --quiet --bare "$work/git" 2>&1 || return 1
+    git_public 600 -C "$work/git" fetch --quiet --depth 1 --no-tags "$REPOSITORY" "refs/heads/$BRANCH" 2>&1 || return 1
+    commit=$(git_public 60 -C "$work/git" rev-parse --verify 'FETCH_HEAD^{commit}' 2>&1) || { echo "$commit"; return 1; }
+    git_public 60 -C "$work/git" ls-tree -r -l "$commit:$SOURCE_DIR" >"$work/list" 2>"$work/error" ||
         { echo "no directory $SOURCE_DIR in the commit: $(cat "$work/error")"; return 2; }
     check_list "$work/list" || return 2
     tree=$(mktemp -d "$SITE_DIR/trees/XXXXXX") || return 1
-    git_public -C "$work/git" archive --format=tar -o "$work/site.tar" "$commit:$SOURCE_DIR" 2>&1 || return 1
+    git_public 60 -C "$work/git" archive --format=tar -o "$work/site.tar" "$commit:$SOURCE_DIR" 2>&1 || return 1
     tar -x -f "$work/site.tar" -C "$tree" 2>&1 || return 1
     check_html "$tree" || return 2
     rm -f "$tree.html"
@@ -104,25 +108,47 @@ clean() {
     rm -rf "$SITE_DIR/work"
 }
 
-# One check of the branch. `seen` is the last commit that was published or refused in this run,
-# so a start always publishes again: a parameter can have a new value for the same commit.
+# Publish the newest commit of the branch, and report the result.
 cycle() {
-    head=$(git_public ls-remote --exit-code "$REPOSITORY" "refs/heads/$BRANCH" 2>&1) ||
-        { report "failed: cannot read the branch $BRANCH of $REPOSITORY: ${head:-the branch does not exist}"; return 1; }
+    head=$(git_public 60 ls-remote --exit-code "$REPOSITORY" "refs/heads/$BRANCH" 2>&1)
+    result=$?
+    if [ "$result" != 0 ]; then
+        # git gives 2 for no such branch; it has no text when `timeout` stops it.
+        if [ "$result" = 2 ]; then head='the branch does not exist'; fi
+        report "failed: cannot read the branch $BRANCH of $REPOSITORY: ${head:-the Git host did not answer in 60 seconds}"
+        return 1
+    fi
     head=$(printf '%s\n' "$head" | sed -n 's|^\([0-9a-f]\{40,64\}\)[[:space:]]refs/heads/.*|\1|p' | head -n 1)
-    [ "$head" != "$seen" ] || return 0
+    same=
+    [ "$head" != "$(cat "$SITE_DIR/commit" 2>/dev/null)" ] || same=' (it was in service already)'
     reason=$(publish)
     result=$?
     case "$result" in
-        0) seen=$(cat "$SITE_DIR/commit"); report "published: commit $seen of $REPOSITORY" ;;
-        2) seen=$head; report "refused: commit $head: $reason" ;;
-        *) report "failed: commit $head: $reason" ;;
+        0) printf '%s\n' "$source" >"$SITE_DIR/source"
+           report "published: commit $(cat "$SITE_DIR/commit") of $REPOSITORY$same" ;;
+        2) report "refused: commit $head: $reason" ;;
+        *) report "failed: commit $head: ${reason:-a Git command stopped at its time limit}" ;;
     esac
     clean
     return "$result"
 }
 
-seen=
+# Answer each request of the operation `publish` with its line and the result.
+serve() {
+    # Open for reading and writing: `read` then waits for the next request and sees no end.
+    exec 3<>"$QUEUE" || return 1
+    if [ "$(cat "$SITE_DIR/source" 2>/dev/null)" = "$source" ]; then
+        report "started: the site of the last publication is in service"
+    else
+        cycle
+    fi
+    while IFS= read -r request <&3; do
+        cycle
+        printf '%s\n%s\n' "$request" "$?" >"$ANSWER.new" && mv "$ANSWER.new" "$ANSWER"
+    done
+}
+
+source="$REPOSITORY $BRANCH $SOURCE_DIR"
 if ! problem=$(valid_configuration 2>&1); then
     report "failed: $problem"
     echo "$problem" >&2
@@ -131,6 +157,6 @@ fi
 case "${1:-loop}" in
     check) ;;
     once) cycle ;;
-    loop) while :; do cycle; sleep "$INTERVAL"; done ;;
+    loop) serve ;;
     *) echo "usage: publisher [check | once | loop]" >&2; exit 2 ;;
 esac

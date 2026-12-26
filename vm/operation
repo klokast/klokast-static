@@ -9,6 +9,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 tunnel="$KLOKAST_DATA_DIR/tunnel"
 run="${STATIC_SITE_RUN:-/run/static-site}"
 deadline=90
+publish_deadline=240
 
 ready() { wget -q -T 3 -O /dev/null http://127.0.0.1:8081/ready 2>/dev/null; }
 
@@ -72,6 +73,27 @@ tunnel_token() {
     return 1
 }
 
+# The publisher has another account: it alone reaches the Git host, and it cannot read the token.
+publish() {
+    exec 9>"$run/tunnel/publish.lock"
+    flock -n 9 || { echo 'Another publish operation runs now.'; return 1; }
+    request="$(date +%s)-$$"
+    [ -p "$run/publish.queue" ] || { echo 'The publisher has no queue.'; return 1; }
+    # Open for reading and writing: this does not wait when the publisher does not run.
+    printf '%s\n' "$request" 1<>"$run/publish.queue" || return 1
+    waited=0
+    while [ "$(sed -n 1p "$run/publisher/answer" 2>/dev/null)" != "$request" ]; do
+        if [ "$waited" -ge "$publish_deadline" ]; then
+            echo "The publisher gave no result in $publish_deadline seconds. See later: kk app static-site status"
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    cat "$run/publisher/status"
+    [ "$(sed -n 2p "$run/publisher/answer")" = 0 ]
+}
+
 status() {
     echo "Site: $(cat "$run/publisher/status" 2>/dev/null || echo 'the publisher made no report yet')"
     if [ -s "$KLOKAST_DATA_DIR/site/commit" ]; then
@@ -92,6 +114,7 @@ status() {
 IFS= read -r name || name=
 case "$name" in
     tunnel-token) tunnel_token && echo ok ;;
+    publish) publish && echo ok ;;
     status) status && echo ok ;;
     *) echo 'This VM does not have that operation.' ;;
 esac

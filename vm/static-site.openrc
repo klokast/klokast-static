@@ -38,6 +38,10 @@ start() {
     install -d -m 0755 "$run"
     install -d -o nobody -g nobody -m 0755 "$run/publisher" "$KLOKAST_DATA_DIR/site" "$KLOKAST_DATA_DIR/site/trees"
     install -d -o cloudflared -g cloudflared -m 0700 "$run/tunnel" "$KLOKAST_DATA_DIR/tunnel"
+    # The operation `publish` asks the publisher through this queue.
+    rm -f "$run/publish.queue"
+    mkfifo -m 0600 "$run/publish.queue" && chown nobody:cloudflared "$run/publish.queue" &&
+        chmod 0660 "$run/publish.queue" || return 1
     # Before the first publication, `current` names an empty directory: each page is then 404.
     if [ ! -e "$KLOKAST_DATA_DIR/site/current" ]; then
         install -d -o nobody -g nobody -m 0755 "$KLOKAST_DATA_DIR/site/trees/empty"
@@ -47,6 +51,7 @@ start() {
         --addr 127.0.0.1 --port 8080 --no-listing --no-server-id \
         --header 'X-Content-Type-Options: nosniff' --header "Content-Security-Policy: frame-ancestors 'self'" || return 1
     export SITE_DIR="$KLOKAST_DATA_DIR/site" STATUS_FILE="$run/publisher/status" \
+        QUEUE="$run/publish.queue" ANSWER="$run/publisher/answer" \
         REPOSITORY="${KLOKAST_FEATURE_REPOSITORY:-}" BRANCH="${KLOKAST_FEATURE_BRANCH:-}" \
         SOURCE_DIR="${KLOKAST_FEATURE_SOURCE_DIR:-}"
     # In the foreground, so that the console of the build shows a wrong parameter.

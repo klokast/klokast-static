@@ -55,6 +55,7 @@ resources:
         service: static-site
         operations:
           - {id: tunnel-token, input: secret, max_bytes: 4096, rationale: Set the token of the Cloudflare Tunnel.}
+          - {id: publish, input: none, rationale: Publish the newest commit of the branch.}
           - {id: status, input: none, rationale: Show the published commit and the state of the tunnel.}
   network:
     - id: source-egress

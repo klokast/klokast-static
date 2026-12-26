@@ -90,7 +90,7 @@ class PublisherTest(PublisherCase):
                                             '.well-known/security.txt', LONG})
         self.assertEqual((self.site / 'commit').read_text().strip(), commit)
         # Only the live tree stays, readable for the account of the web server.
-        self.assertEqual(sorted(path.name for path in self.site.iterdir()), ['commit', 'current', 'trees'])
+        self.assertEqual(sorted(path.name for path in self.site.iterdir()), ['commit', 'current', 'source', 'trees'])
         trees = list((self.site / 'trees').iterdir())
         self.assertEqual(len(trees), 1)
         self.assertEqual({path.stat().st_mode & 0o777 for path in [trees[0], *trees[0].rglob('*')]}, {0o755, 0o644})
@@ -136,6 +136,59 @@ class PublisherTest(PublisherCase):
         self.assertIn('fatal:', status)
         self.assertEqual(self.live(), {'index.html': PAGE % 'good'})
 
+    def test_a_repeated_publication_says_that_the_commit_was_in_service(self):
+        self.commit({'www/index.html': PAGE % 'one'})
+        self.publish()
+        code, status = self.publish()
+        self.assertEqual(code, 0)
+        self.assertTrue(status.endswith('(it was in service already)'), status)
+
+    def start(self, **environment):
+        """The publisher as the service runs it, with its queue."""
+        queue, answer = self.root / 'queue', self.root / 'answer'
+        if not queue.exists():
+            os.mkfifo(queue)
+        (self.root / 'status').unlink(missing_ok=True)
+        values = dict({'PATH': self.path, 'SITE_DIR': str(self.site), 'STATUS_FILE': str(self.root / 'status'), 'QUEUE': str(queue),
+                       'ANSWER': str(answer), 'REPOSITORY': URL, 'BRANCH': 'main', 'SOURCE_DIR': 'www'}, **environment)
+        process = subprocess.Popen([*SHELL, str(VM / 'publisher')], env=values)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.wait(lambda: (self.root / 'status').exists())
+        return process
+
+    def wait(self, condition):
+        end = time.monotonic() + 20
+        while not condition():
+            self.assertLess(time.monotonic(), end, 'the publisher did not answer')
+            time.sleep(0.05)
+
+    def test_the_publisher_asks_the_git_host_only_for_a_request_or_a_new_source(self):
+        calls, answer = self.root / 'calls', self.root / 'answer'
+        first = self.commit({'www/index.html': PAGE % 'one', 'other/index.html': PAGE % 'other'})
+        process = self.start()
+        self.assertIn('published: commit ' + first, (self.root / 'status').read_text())
+        second = self.commit({'www/index.html': PAGE % 'two', 'other/index.html': PAGE % 'other'})
+        calls.unlink()
+        time.sleep(1.5)
+        self.assertFalse(calls.exists() and calls.read_text())
+        self.assertEqual(self.live(), {'index.html': PAGE % 'one'})
+        # Two requests in the queue get two answers, in their order.
+        with (self.root / 'queue').open('w') as queue:
+            queue.write('r1\nr2\n')
+        self.wait(lambda: answer.exists() and answer.read_text() == 'r2\n0\n')
+        self.assertEqual((self.site / 'commit').read_text().strip(), second)
+        self.assertEqual(self.live(), {'index.html': PAGE % 'two'})
+        self.assertIsNone(process.poll())
+        process.kill()
+        # A restart with the same source, for example after a power cut, serves the last site without the Git host.
+        calls.unlink()
+        self.start().kill()
+        self.assertIn('started: the site of the last publication is in service', (self.root / 'status').read_text())
+        self.assertNotIn('ls-remote', calls.read_text())
+        self.start(SOURCE_DIR='other')
+        self.assertEqual(self.live(), {'index.html': PAGE % 'other'})
+
     def test_only_an_https_url_without_a_user_and_safe_names_are_accepted(self):
         for name, values in {'repository': ('', 'http://git.example/a/b', 'https://user@git.example/a', 'file:///etc',
                                             'git@git.example:a/b', 'https://git.example/', '--upload-pack=x'),
@@ -154,7 +207,7 @@ class PublisherTest(PublisherCase):
     def test_git_itself_permits_only_https(self):
         # Without the git of this test on the PATH, the same program refuses a local transport.
         script = (VM / 'publisher').read_text()
-        program = script[:script.index('valid_configuration() {')] + 'git_public ls-remote "file://$1"\n'
+        program = script[:script.index('valid_configuration() {')] + 'git_public 60 ls-remote "file://$1"\n'
         result = subprocess.run([*SHELL, '-c', program, 'x', str(self.repo)], capture_output=True, text=True,
                                 env={'PATH': os.environ['PATH']})
         self.assertIn("transport 'file' not allowed", result.stderr)
@@ -201,7 +254,7 @@ class OperationTest(unittest.TestCase):
         # A short deadline, for the failure cases.
         self.program = self.root / 'operation'
         busybox_tools(self.root / 'bin')
-        self.program.write_text((VM / 'operation').read_text().replace('deadline=90', 'deadline=2').replace(
+        self.program.write_text((VM / 'operation').read_text().replace('deadline=90', 'deadline=2').replace('publish_deadline=240', 'publish_deadline=2').replace(
             'PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH=%s' % (self.root / 'bin')))
 
     def operate(self, request):
@@ -265,6 +318,38 @@ class OperationTest(unittest.TestCase):
                 self.assertIn('This is not a tunnel token', answer)
                 self.assertNotIn('ok', answer.split('\n'))
                 self.assertEqual((self.tunnel / 'token').read_bytes(), b'previous\n')
+
+    def publisher(self, code):
+        """Answer the next request as the publisher does."""
+        queue = os.open(self.run / 'publish.queue', os.O_RDWR)
+
+        def answer():
+            request = os.read(queue, 100).decode()
+            os.close(queue)
+            (self.run / 'publisher/status').write_text('2026-12-26T00:00:00Z the result\n')
+            (self.run / 'publisher/answer').write_text(request + '%d\n' % code)
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        return thread
+
+    def test_publish_returns_the_result_of_its_own_request(self):
+        os.mkfifo(self.run / 'publish.queue')
+        (self.run / 'publisher/answer').write_text('an older request\n0\n')
+        (self.run / 'publisher/status').write_text('an older result\n')
+        thread = self.publisher(0)
+        self.assertEqual(self.operate(b'publish\n'), '2026-12-26T00:00:00Z the result\nok\n')
+        thread.join(5)
+        thread = self.publisher(2)
+        self.assertEqual(self.operate(b'publish\n'), '2026-12-26T00:00:00Z the result\n')
+        thread.join(5)
+
+    def test_publish_without_a_publisher_ends_with_the_cause(self):
+        self.assertIn('The publisher has no queue.', self.operate(b'publish\n'))
+        (self.run / 'publish.queue').unlink(missing_ok=True)
+        os.mkfifo(self.run / 'publish.queue')
+        answer = self.operate(b'publish\n')
+        self.assertIn('gave no result in 2 seconds', answer)
+        self.assertNotIn('ok', answer.split('\n'))
 
     def test_status_names_the_site_and_the_tunnel(self):
         answer = self.operate(b'status\n')
