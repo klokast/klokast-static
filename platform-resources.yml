@@ -1,8 +1,6 @@
 # Klokast connector manifest v1. The Platform reads it as data; see doc/connectors.md in klokast/klokast-box.
 schema_version: 1
 app: static-site
-risk_class: public_static_site
-default_isolation: dedicated_alpine_vm
 placement_mode: single_box
 features:
   - id: repository
@@ -32,15 +30,9 @@ resources:
     - id: web
       type: app_vm
       zone: dmz
-      privilege: unprivileged_daemons
-      lifecycle: rebuilt_with_retained_data
-      isolation: dedicated_pvh_vm
       hostname_suffix: site
-      guest_os: alpine
-      container_runtime: none
       memory_mb: 512
       vcpus: 1
-      lv_size: 4G
       rationale: >-
         A static web server on the loopback interface, a publisher that reads a
         public Git repository, and cloudflared. No login or package manager.
@@ -53,25 +45,22 @@ resources:
           - {source: vm/tunnel, target: /usr/local/libexec/static-site/tunnel, mode: "0755"}
           - {source: vm/operation, target: /usr/local/libexec/static-site/operation, mode: "0755"}
         service: static-site
+        accounts:
+          - {name: cloudflared, number: 2001}
+        operation_program: {path: /usr/local/libexec/static-site/operation, user: cloudflared}
         operations:
           - {id: tunnel-token, input: secret, max_bytes: 4096, rationale: Set the token of the Cloudflare Tunnel.}
           - {id: publish, input: none, rationale: Publish the newest commit of the branch.}
-          - {id: status, input: none, rationale: Show the published commit and the state of the tunnel.}
+          - {id: health, input: none, rationale: Show the published commit and the state of the tunnel.}
   network:
     - id: source-egress
       type: wan_egress
-      required: true
-      from_zone: dmz
       tcp_ports: [443]
-      udp_ports: [3478, 41641]
       rationale: >-
         The Git host of the site. The root certificates that cloudflared
-        downloads before it connects. Tailscale control, relay and peer transport of
-        the VM identity. The Platform restricts it to public destinations.
+        downloads before it connects. The Platform restricts it to public destinations.
     - id: tunnel-egress
       type: wan_egress
-      required: true
-      from_zone: dmz
       requires_capability: edge-ingress
       udp_ports: [7844]
       rationale: >-
@@ -79,5 +68,3 @@ resources:
         is outbound only: the box opens no port to the Internet.
   tailnet:
     - id: web-identity
-      required: true
-      hostname_pattern: "{box}-site"

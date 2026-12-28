@@ -18,7 +18,7 @@ MAX_TREE=167772160
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-# The operation `status` shows this line. It goes in one rename, for a reader at any moment.
+# The operation `health` shows this line. It goes in one rename, for a reader at any moment.
 report() {
     printf '%s %s\n' "$(now)" "$*" >"$STATUS_FILE.new" && mv "$STATUS_FILE.new" "$STATUS_FILE"
 }

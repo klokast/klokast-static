@@ -1,7 +1,6 @@
 #!/bin/sh
-# The entry point of the operations (doc/connectors.md#operations in klokast/klokast-box): nc runs
-# it as `cloudflared` for each connection, with the connection as stdin, stdout and stderr. The
-# first line is the operation, the rest is its input. The last line of a success is `ok`.
+# The operations (doc/connectors.md#operations in klokast/klokast-box): the Platform runs this as
+# `cloudflared` with the ID of a declared operation, and its input as stdin. The exit status is the result.
 set -u
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -84,7 +83,7 @@ publish() {
     waited=0
     while [ "$(sed -n 1p "$run/publisher/answer" 2>/dev/null)" != "$request" ]; do
         if [ "$waited" -ge "$publish_deadline" ]; then
-            echo "The publisher gave no result in $publish_deadline seconds. See later with the operation status."
+            echo "The publisher gave no result in $publish_deadline seconds. See later with the operation health."
             return 1
         fi
         sleep 1
@@ -94,27 +93,31 @@ publish() {
     [ "$(sed -n 2p "$run/publisher/answer")" = 0 ]
 }
 
-status() {
+health() {
+    good=0
     echo "Site: $(cat "$run/publisher/status" 2>/dev/null || echo 'the publisher made no report yet')"
     if [ -s "$KLOKAST_DATA_DIR/site/commit" ]; then
         echo "Commit in service: $(cat "$KLOKAST_DATA_DIR/site/commit")"
     else
         echo 'Commit in service: none'
+        good=1
     fi
     if [ ! -s "$tunnel/token" ]; then
         echo "Tunnel: no token. Send one with the operation tunnel-token."
+        good=1
     elif ready; then
         echo 'Tunnel: connected to Cloudflare'
     else
         echo 'Tunnel: not connected to Cloudflare. The last lines of cloudflared:'
         last_lines
+        good=1
     fi
+    return "$good"
 }
 
-IFS= read -r name || name=
-case "$name" in
-    tunnel-token) tunnel_token && echo ok ;;
-    publish) publish && echo ok ;;
-    status) status && echo ok ;;
-    *) echo 'This VM does not have that operation.' ;;
+case "$1" in
+    tunnel-token) tunnel_token ;;
+    publish) publish ;;
+    health) health ;;
+    *) echo "unknown operation $1"; exit 1 ;;
 esac

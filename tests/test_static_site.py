@@ -3,6 +3,7 @@ import base64
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -257,9 +258,12 @@ class OperationTest(unittest.TestCase):
         self.program.write_text((VM / 'operation').read_text().replace('deadline=90', 'deadline=2').replace('publish_deadline=240', 'publish_deadline=2').replace(
             'PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'PATH=%s' % (self.root / 'bin')))
 
-    def operate(self, request):
-        return subprocess.run([*SHELL, str(self.program)], input=request, capture_output=True,
-                              env={'STATIC_SITE_CONF': str(self.root / 'conf'), 'STATIC_SITE_RUN': str(self.run)}).stdout.decode()
+    def operate(self, name, value=b''):
+        """The answer of the operation, with the last line `ok` that the Platform adds to a success."""
+        result = subprocess.run([*SHELL, str(self.program), name], input=value, capture_output=True,
+                                env={'STATIC_SITE_CONF': str(self.root / 'conf'), 'STATIC_SITE_RUN': str(self.run)})
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result.stdout.decode() + ('ok\n' if result.returncode == 0 else '')
 
     def serve(self, accepted):
         test = self
@@ -291,7 +295,7 @@ class OperationTest(unittest.TestCase):
     def test_a_token_that_connects_is_kept_and_cloudflared_restarts(self):
         self.serve(token())
         process = self.running()
-        answer = self.operate(b'tunnel-token\n' + token())
+        answer = self.operate('tunnel-token', token())
         self.assertEqual(answer.split('\n')[-2:], ['ok', ''], answer)
         self.assertEqual((self.tunnel / 'token').read_bytes(), token() + b'\n')
         self.assertEqual((self.tunnel / 'token').stat().st_mode & 0o777, 0o600)
@@ -300,11 +304,11 @@ class OperationTest(unittest.TestCase):
 
     def test_a_token_that_does_not_connect_returns_the_previous_one(self):
         self.serve(b'another token')
-        answer = self.operate(b'tunnel-token\n' + token())
+        answer = self.operate('tunnel-token', token())
         self.assertIn('The VM does not keep the token.', answer)
         self.assertFalse((self.tunnel / 'token').exists())
         (self.tunnel / 'token').write_bytes(b'previous\n')
-        answer = self.operate(b'tunnel-token\n' + token())
+        answer = self.operate('tunnel-token', token())
         self.assertIn('The VM uses the previous token again.', answer)
         self.assertEqual((self.tunnel / 'token').read_bytes(), b'previous\n')
         self.assertNotIn('ok', answer.split('\n'))
@@ -314,7 +318,7 @@ class OperationTest(unittest.TestCase):
         for value in (b'', b'notatoken', token('x'), b'cloudflared service install ' + token(), b'x y\n' + token(),
                       token() + b'\n' + token(), b'eyJ' + b'A' * 5000):
             with self.subTest(value=value[:40]):
-                answer = self.operate(b'tunnel-token\n' + value)
+                answer = self.operate('tunnel-token', value)
                 self.assertIn('This is not a tunnel token', answer)
                 self.assertNotIn('ok', answer.split('\n'))
                 self.assertEqual((self.tunnel / 'token').read_bytes(), b'previous\n')
@@ -337,38 +341,52 @@ class OperationTest(unittest.TestCase):
         (self.run / 'publisher/answer').write_text('an older request\n0\n')
         (self.run / 'publisher/status').write_text('an older result\n')
         thread = self.publisher(0)
-        self.assertEqual(self.operate(b'publish\n'), '2026-12-26T00:00:00Z the result\nok\n')
+        self.assertEqual(self.operate('publish'), '2026-12-26T00:00:00Z the result\nok\n')
         thread.join(5)
         thread = self.publisher(2)
-        self.assertEqual(self.operate(b'publish\n'), '2026-12-26T00:00:00Z the result\n')
+        self.assertEqual(self.operate('publish'), '2026-12-26T00:00:00Z the result\n')
         thread.join(5)
 
     def test_publish_without_a_publisher_ends_with_the_cause(self):
-        self.assertIn('The publisher has no queue.', self.operate(b'publish\n'))
+        self.assertIn('The publisher has no queue.', self.operate('publish'))
         (self.run / 'publish.queue').unlink(missing_ok=True)
         os.mkfifo(self.run / 'publish.queue')
-        answer = self.operate(b'publish\n')
+        answer = self.operate('publish')
         self.assertIn('gave no result in 2 seconds', answer)
         self.assertNotIn('ok', answer.split('\n'))
 
-    def test_status_names_the_site_and_the_tunnel(self):
-        answer = self.operate(b'status\n')
+    def test_health_names_the_site_and_the_tunnel(self):
+        answer = self.operate('health')
         self.assertIn('Commit in service: none', answer)
         self.assertIn('Tunnel: no token. Send one with the operation tunnel-token.', answer)
-        self.assertTrue(answer.endswith('\nok\n'))
+        self.assertNotIn('ok', answer.split('\n'))
         (self.root / 'data/site/commit').write_text('a' * 40)
         (self.run / 'publisher/status').write_text('2026-12-25T00:00:00Z published: commit a\n')
         (self.tunnel / 'token').write_bytes(token())
         (self.run / 'tunnel/log').write_text('ERR no route\n')
-        answer = self.operate(b'status\n')
+        answer = self.operate('health')
         for text in ('Site: 2026-12-25T00:00:00Z published', 'a' * 40, 'not connected', 'ERR no route'):
             self.assertIn(text, answer)
+        self.assertNotIn('ok', answer.split('\n'))
         self.serve(token())
-        self.assertIn('Tunnel: connected to Cloudflare', self.operate(b'status\n'))
+        self.assertTrue(self.operate('health').endswith('Tunnel: connected to Cloudflare\nok\n'))
 
-    def test_another_operation_is_refused(self):
-        for request in (b'', b'shell\nid\n', b'status; id\n'):
-            self.assertEqual(self.operate(request), 'This VM does not have that operation.\n')
+    def test_the_operations_of_the_manifest_are_the_operations_of_the_program(self):
+        manifest = (VM.parent / 'platform-resources.yml').read_text()
+        for name in re.findall(r'\{id: ([a-z-]+), input:', manifest):
+            self.assertNotIn('unknown operation', self.operate(name), name)
+        self.assertEqual(self.operate('shell'), 'unknown operation shell\n')
+
+
+class RecipeTest(unittest.TestCase):
+    def test_the_token_keeps_its_owner_and_the_filter_of_the_platform_stays(self):
+        manifest, service = ((VM.parent / name).read_text() for name in ('platform-resources.yml', 'vm/static-site.openrc'))
+        self.assertIn('- {name: cloudflared, number: 2001}\n', manifest)
+        # A data disk of an older release has a token with another owner.
+        owner = service.index('! -user cloudflared -exec chown -h cloudflared:cloudflared {} +')
+        self.assertLess(service.index('"$KLOKAST_DATA_DIR/tunnel"\n'), owner)
+        self.assertLess(owner, service.index('"$libexec/tunnel"'))
+        self.assertNotIn('flush ruleset', (VM / 'static-site.nft').read_text())
 
 
 if __name__ == '__main__':

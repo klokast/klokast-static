@@ -84,7 +84,7 @@ the runner of the agent.
 
    ```sh
    ansible/bin/platform-connector operation --app static-site --operation publish
-   ansible/bin/platform-connector operation --app static-site --operation status
+   ansible/bin/platform-connector operation --app static-site --operation health
    ```
 
 On your laptop, `kk connector add` does the steps 4 and 5 in one command, and
@@ -139,8 +139,9 @@ token.
 
 - `kk app static-site publish` publishes the newest commit of the branch, and
   shows the result.
-- `kk app static-site status` shows the last result of the publisher, the
-  commit in service and the state of the tunnel.
+- `kk app static-site health` shows the last result of the publisher, the
+  commit in service and the state of the tunnel. `kk status BOX-site` shows it
+  too. It fails when the site is not on the internet.
 
 Cloudflare and the browsers keep scripts, styles, fonts and pictures for up to
 4 hours, but not the HTML pages. When you change such a file, change also its
@@ -184,7 +185,7 @@ server does not list directories.
 | `cloudflared` | `cloudflared` | The Cloudflare edge, UDP 7844; its certificates, TCP 443; `darkhttpd` |
 | `operation` | `cloudflared` | The state of `cloudflared`, and the queue of the publisher |
 
-- The nftables filter of the VM (`vm/static-site.nft`) enforces these flows. A
+- The nftables table `static_site` (`vm/static-site.nft`) enforces these flows. A
   route that somebody adds in the Cloudflare account can thus not reach the
   home network. It can reach the web server, and public addresses on TCP 443.
 - `cloudflared` runs with `--post-quantum`: only a post-quantum key exchange,
