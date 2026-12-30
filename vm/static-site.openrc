@@ -32,7 +32,7 @@ start() {
         return 1
     fi
     ebegin "Loading the filter"
-    nft --define gateway="$KLOKAST_GATEWAY" --file /etc/static-site.nft
+    nft --define gateway="$KLOKAST_GATEWAY" --define tailscale_port="$KLOKAST_TAILSCALE_PORT" --file /etc/static-site.nft
     eend $? || return 1
     # The publisher writes the site and the web server only reads it; only cloudflared reads the token.
     install -d -m 0755 "$run"

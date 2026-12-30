@@ -388,6 +388,17 @@ class RecipeTest(unittest.TestCase):
         self.assertLess(owner, service.index('"$libexec/tunnel"'))
         self.assertNotIn('flush ruleset', (VM / 'static-site.nft').read_text())
 
+    def test_ipv6_carries_only_tailscale(self):
+        rules = (VM / 'static-site.nft').read_text().splitlines()
+        rules = [line.strip() for line in rules if line.strip().startswith('oifname "eth0"')]
+        # The IPv6 rules come first: the rule for TCP 443 has no address family.
+        self.assertEqual(rules[:3], [
+            'oifname "eth0" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept',
+            'oifname "eth0" ip6 daddr 2000::/3 udp sport $tailscale_port udp dport { 3478, 41641-41651, 42000-43023 } '
+            'meta skuid "root" accept',
+            'oifname "eth0" meta nfproto ipv6 reject with icmpx admin-prohibited'])
+        self.assertIn('--define tailscale_port="$KLOKAST_TAILSCALE_PORT"', (VM / 'static-site.openrc').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()
