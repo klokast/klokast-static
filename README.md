@@ -36,7 +36,8 @@ the runner of the agent.
    kk connector repo grant OWNER/NAME --runner BOX-air
    ```
 3. **The agent**, on the runner: write the site in the directory `www` of a
-   clone, and push it.
+   clone, and the [README of the website](#readme-of-the-website) at its root.
+   Then push both.
 
    ```sh
    ~/src/klokast/klokast-box/klokast-dev/bin/runner-connector-key configure OWNER/NAME CLONE
@@ -92,7 +93,8 @@ On your laptop, `kk connector add` does the steps 4 and 5 in one command, and
 
 ### Without an agent
 
-You need a public Git repository that has the site in the directory `www`.
+You need a public Git repository that has the site in the directory `www`. Add
+the [README of the website](#readme-of-the-website) at its root.
 
 1. Add the connector:
 
@@ -131,6 +133,40 @@ without echo.
 
 The VM keeps the token on its data disk, so an update of the VM needs no new
 token.
+
+### README of the website
+
+Each website repository has a `README.md` that tells how to publish a change.
+It is at the root of the repository, not in `www`, so it is not on the site.
+Give it a title and the address of the website, then this section. Replace
+`static-site` with the name of the installation, and `main` with its branch, if
+they are different.
+
+````markdown
+## Publish a change
+
+A push alone does not change the website.
+
+1. Commit the change, and push it to the branch `main`.
+2. On your laptop, publish the newest commit:
+
+   ```sh
+   kk app static-site publish
+   ```
+3. Check the commit in service and the tunnel:
+
+   ```sh
+   kk app static-site health
+   ```
+
+Browsers and Cloudflare keep scripts, styles, fonts and pictures for up to 4
+hours. When you change such a file, change also its address in the page, for
+example `style.css?v=2`.
+
+An agent on an AI runner has no `kk`. It uses the last step of
+[With an agent](https://github.com/klokast/klokast-static#with-an-agent), with
+the name `static-site`.
+````
 
 [zone]: https://github.com/klokast/klokast-box/blob/main/doc/cloudflare.md#zone-setup
 [publish]: https://github.com/klokast/klokast-box/blob/main/doc/cloudflare.md#publish-an-application
