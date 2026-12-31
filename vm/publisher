@@ -13,7 +13,7 @@ umask 022
 
 # The checks of one tree. The data disk of 1 GiB holds the old tree, the pack, the archive and
 # the new tree at the same time.
-MAX_FILE=2097152
+MAX_FILE=16777216
 MAX_TREE=167772160
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }

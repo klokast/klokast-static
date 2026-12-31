@@ -204,7 +204,7 @@ service, when the directory has:
 - a symbolic link or a submodule;
 - a name with a character other than `A-Z a-z 0-9 . _ -`, or a name that starts
   with `.`; only the directory `.well-known` at the root is accepted;
-- an empty file, or a file larger than 2 MiB;
+- an empty file, or a file larger than 16 MiB;
 - more than 160 MiB in total;
 - an `.html` or `.htm` file without `<!doctype html>` or `<html>` in its first
   16 KiB.

@@ -106,7 +106,7 @@ class PublisherTest(PublisherCase):
                  'refused path: "': (dict(good, **{'www/\u00e9.txt': 'x'}), ()),
                  'not a regular file (mode 120000): link': (good, [('www/link', '/etc/passwd')]),
                  'empty file: empty.txt': (dict(good, **{'www/empty.txt': ''}), ()),
-                 'larger than 2097152 bytes: big.bin': (dict(good, **{'www/big.bin': bytes(2097153)}), ()),
+                 'larger than 16777216 bytes: big.bin': (dict(good, **{'www/big.bin': bytes(16777217)}), ()),
                  'not an HTML page: sub/page.HTML': (dict(good, **{'www/sub/page.HTML': 'text'}), ()),
                  'no directory www in the commit': ({'other/index.html': PAGE % 'x'}, ())}
         for message, (files, links) in cases.items():
