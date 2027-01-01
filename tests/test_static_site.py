@@ -308,10 +308,10 @@ class QuestionServerTest(QuestionCase):
         def get(path, *options):
             return subprocess.run(['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--retry', '5', '--retry-connrefused',
                                    '--path-as-is', *options, 'http://127.0.0.1:18081' + path], capture_output=True, text=True, check=True).stdout
-        text = urllib.parse.quote('é' * 300 + '" \n\x1b[2J', safe='').replace('%20', '+')
-        self.assertLess(len(text), 2000)
+        text = urllib.parse.quote('é' * 200 + '" \n\x1b[2J', safe='').replace('%20', '+')
+        self.assertLess(len(text), 1300)
         # The headers of Cloudflare and of a browser use less than the rest of the 4000 bytes.
-        self.assertEqual(get('/_question/surface/' + text, '-H', 'X-Headers: ' + 'h' * 1900), '404')
+        self.assertEqual(get('/_question/surface/' + text, '-H', 'X-Headers: ' + 'h' * 2400), '404')
         self.assertEqual(self.kept(1), ['/_question/surface/' + text + '\n'])
         collector.kill()
         collector.wait()

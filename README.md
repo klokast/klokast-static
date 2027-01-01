@@ -225,9 +225,10 @@ makes this request, and the normal answer is 404:
 fetch('/_question/PAGE/' + encodeURIComponent(text).replace(/%20/g, '+'), {cache: 'no-store'})
 ```
 
-`PAGE` has the characters `a-z 0-9 -`. The web server refuses a request with
-more than 4000 bytes, and the browser and Cloudflare use a part of them for
-their headers: keep the encoded text below 2000 bytes.
+`PAGE` has the characters `a-z 0-9 -`. Keep the encoded text below 1300 bytes:
+the web server refuses a request with more than 4000 bytes, and the headers of
+the browser and of Cloudflare can use 2400 of them. A longer request gives 501
+or 520, not 404.
 
 - `kk app static-site questions` shows the time, the page and the text of each
   question, the oldest first.
