@@ -17,14 +17,19 @@ features:
     max_length: 128
     default: www
     rationale: The directory of the branch to publish.
+  - id: questions
+    type: boolean
+    default: false
+    rationale: Keep the questions that visitors send from a page of the site.
 datasets:
   - id: site
     type: durable_user_data
     vm: web
     size: 1G
     rationale: >-
-      The token of the Cloudflare Tunnel, and the last published site, which is
-      in service at each start before the Git host answers. A loss costs a new token.
+      The token of the Cloudflare Tunnel, the last published site, which is in
+      service at each start before the Git host answers, and the questions of the
+      visitors. A loss costs a new token and the unread questions.
 resources:
   compute:
     - id: web
@@ -43,14 +48,18 @@ resources:
           - {source: vm/static-site.nft, target: /etc/static-site.nft, mode: "0644"}
           - {source: vm/publisher, target: /usr/local/libexec/static-site/publisher, mode: "0755"}
           - {source: vm/tunnel, target: /usr/local/libexec/static-site/tunnel, mode: "0755"}
+          - {source: vm/questions, target: /usr/local/libexec/static-site/questions, mode: "0755"}
           - {source: vm/operation, target: /usr/local/libexec/static-site/operation, mode: "0755"}
         service: static-site
         accounts:
           - {name: cloudflared, number: 2001}
+          - {name: darkhttpd, number: 2002}
         operation_program: {path: /usr/local/libexec/static-site/operation, user: cloudflared}
         operations:
           - {id: tunnel-token, input: secret, max_bytes: 4096, rationale: Set the token of the Cloudflare Tunnel.}
           - {id: publish, input: none, rationale: Publish the newest commit of the branch.}
+          - {id: questions, input: none, rationale: Show the questions of the visitors.}
+          - {id: questions-delete, input: none, rationale: Delete the questions that the operation questions showed.}
           - {id: health, input: none, rationale: Show the published commit and the state of the tunnel.}
   network:
     - id: source-egress

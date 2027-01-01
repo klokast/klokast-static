@@ -49,8 +49,17 @@ start() {
         install -d -o nobody -g nobody -m 0755 "$KLOKAST_DATA_DIR/site/trees/empty"
         ln -sfn trees/empty "$KLOKAST_DATA_DIR/site/current"
     fi
+    web_log=
+    if [ "${KLOKAST_FEATURE_QUESTIONS:-false}" = true ]; then
+        # The collector writes the questions; the operations, as cloudflared, read and delete them.
+        install -d -o darkhttpd -g cloudflared -m 2770 "$KLOKAST_DATA_DIR/questions"
+        web_log="$run/web.log"
+        rm -f "$web_log"
+        mkfifo -m 0600 "$web_log" && chown darkhttpd "$web_log" || return 1
+        start_daemon questions darkhttpd "$libexec/questions" "$web_log" "$KLOKAST_DATA_DIR/questions" || return 1
+    fi
     start_daemon web darkhttpd /usr/bin/darkhttpd "$KLOKAST_DATA_DIR/site/current" \
-        --addr 127.0.0.1 --port 8080 --no-listing --no-server-id \
+        --addr 127.0.0.1 --port 8080 --no-listing --no-server-id ${web_log:+--log "$web_log"} \
         --header 'X-Content-Type-Options: nosniff' --header "Content-Security-Policy: frame-ancestors 'self'" || return 1
     export SITE_DIR="$KLOKAST_DATA_DIR/site" STATUS_FILE="$run/publisher/status" \
         QUEUE="$run/publish.queue" ANSWER="$run/publisher/answer" \
@@ -69,7 +78,8 @@ stop() {
     ebegin "Stopping the tunnel"
     supervise-daemon "$RC_SVCNAME" --stop --pidfile "$run/tunnel-supervisor.pid"
     eend $?
-    for daemon in publisher web; do
+    for daemon in publisher web questions; do
+        [ -e "$run/$daemon.pid" ] || continue
         ebegin "Stopping $daemon"
         start-stop-daemon --stop --pidfile "$run/$daemon.pid" --retry TERM/10/KILL/5
         eend $?

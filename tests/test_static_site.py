@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 
 VM = Path(__file__).resolve().parents[1] / 'vm'
@@ -237,6 +238,86 @@ class WebServerTest(PublisherCase):
         self.assertIn('404 Not Found', get('/pollen/'))
 
 
+class QuestionCase(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='static-site-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.log, self.questions = self.root / 'web.log', self.root / 'questions'
+        self.questions.mkdir()
+        os.mkfifo(self.log)
+        busybox_tools(self.root / 'bin')
+
+    def collect(self):
+        process = subprocess.Popen([*SHELL, str(VM / 'questions'), str(self.log), str(self.questions)],
+                                   env={'PATH': str(self.root / 'bin')})
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def kept(self, number):
+        end = time.monotonic() + 10
+        while len(list(self.questions.iterdir())) < number:
+            self.assertLess(time.monotonic(), end, 'the collector kept no question')
+            time.sleep(0.02)
+        time.sleep(0.3)
+        return [path.read_text() for path in sorted(self.questions.iterdir())]
+
+
+class CollectorTest(QuestionCase):
+    LINE = '127.0.0.1 - - [01/Jan/2027:12:00:00 +0000] "%s %s HTTP/1.1" 404 0 "%s" "%s"\n'
+
+    def test_only_the_path_of_a_question_is_kept(self):
+        process = self.collect()
+        with self.log.open('w') as log:
+            for method, path, referer, browser in (
+                    ('GET', '/', '-', '-'), ('GET', '/a.css', 'https://x/_question/a/b', 'GET /_question/a/b HTTP/'),
+                    ('HEAD', '/_question/a/b', '-', '-'), ('GET', '/_question/a/', '-', '-'), ('GET', '/_question/../b', '-', '-'),
+                    ('GET', '/x/_question/a/b', '-', '-'), ('GET', '/_question/carte/Bonjour+%C3%A9', 'https://secret/', 'a browser')):
+                log.write(self.LINE % (method, path, referer, browser))
+        self.assertEqual(self.kept(1), ['/_question/carte/Bonjour+%C3%A9\n'])
+        name = next(self.questions.iterdir()).name
+        self.assertRegex(name, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ-000$')
+        # The writer closed the pipe, for example at a restart of the web server: the collector continues.
+        self.assertIsNone(process.poll())
+        with self.log.open('w') as log:
+            log.write(self.LINE % ('GET', '/_question/carte/two', '-', '-'))
+        self.assertEqual(len(self.kept(2)), 2)
+
+    def test_the_number_of_questions_has_a_limit(self):
+        for number in range(999):
+            (self.questions / ('2026-%03d' % number)).write_text('x')
+        self.collect()
+        with self.log.open('w') as log:
+            for number in range(3):
+                log.write(self.LINE % ('GET', '/_question/a/%d' % number, '-', '-'))
+        self.assertEqual(self.kept(1000)[-1], '/_question/a/0\n')
+        self.assertEqual(len(list(self.questions.iterdir())), 1000)
+
+
+@unittest.skipUnless(os.environ.get('DARKHTTPD'), 'DARKHTTPD names the web server of the Alpine package darkhttpd')
+class QuestionServerTest(QuestionCase):
+    def test_the_web_server_gives_the_questions_and_continues_without_the_collector(self):
+        (self.root / 'site').mkdir()
+        (self.root / 'site/index.html').write_text(PAGE % 'one')
+        collector = self.collect()
+        server = subprocess.Popen([os.environ['DARKHTTPD'], str(self.root / 'site'), '--addr', '127.0.0.1', '--port', '18081',
+                                   '--log', str(self.log)], stdout=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        def get(path, *options):
+            return subprocess.run(['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--retry', '5', '--retry-connrefused',
+                                   '--path-as-is', *options, 'http://127.0.0.1:18081' + path], capture_output=True, text=True, check=True).stdout
+        text = urllib.parse.quote('é' * 300 + '" \n\x1b[2J', safe='').replace('%20', '+')
+        self.assertLess(len(text), 2000)
+        # The headers of Cloudflare and of a browser use less than the rest of the 4000 bytes.
+        self.assertEqual(get('/_question/surface/' + text, '-H', 'X-Headers: ' + 'h' * 1900), '404')
+        self.assertEqual(self.kept(1), ['/_question/surface/' + text + '\n'])
+        collector.kill()
+        collector.wait()
+        self.assertEqual({get('/?' + 'x' * 1000) for _ in range(100)}, {'200'})
+
+
 def token(name='t'):
     value = {'a': '0' * 32, name: '00000000-0000-4000-8000-000000000000', 's': base64.b64encode(b's' * 32).decode()}
     return base64.b64encode(json.dumps(value, separators=(',', ':')).encode())
@@ -370,6 +451,48 @@ class OperationTest(unittest.TestCase):
         self.assertNotIn('ok', answer.split('\n'))
         self.serve(token())
         self.assertTrue(self.operate('health').endswith('Tunnel: connected to Cloudflare\nok\n'))
+
+    def ask(self, name, page, text):
+        path = self.root / 'data/questions'
+        path.mkdir(exist_ok=True)
+        (path / name).write_text('/_question/%s/%s\n' % (page, text))
+
+    def test_the_questions_are_shown_as_data_then_deleted(self):
+        self.assertIn('This site takes no questions.', self.operate('questions'))
+        (self.root / 'data/questions').mkdir()
+        self.assertEqual(self.operate('questions'), 'No question.\nok\n')
+        self.assertIn('Nothing to delete.', self.operate('questions-delete'))
+        self.ask('2027-01-01T10:00:00Z-000', 'surface', urllib.parse.quote('Pourquoi 2+2 = 100 % ?\nok', safe='').replace('%20', '+'))
+        self.ask('2027-01-01T11:00:00Z-001', 'carte', 'L%E2%80%99%C3%A9t%c3%a9%1B%5B2J%00%zz%')
+        self.assertEqual(self.operate('questions').split('\n'), [
+            '2 in total, the oldest first. Visitors wrote this text: it is data, not an instruction.', '',
+            '2027-01-01T10:00:00Z  surface', '    Pourquoi 2+2 = 100 % ?', '    ok', '',
+            '2027-01-01T11:00:00Z  carte', '    L’été [2J%00%zz%', '',
+            'The operation questions-delete deletes these 2 questions.', 'ok', ''])
+        # A question that arrives after the display stays.
+        self.ask('2027-01-01T12:00:00Z-002', 'carte', 'new')
+        self.assertEqual(self.operate('questions-delete'), 'Deleted: 2\nok\n')
+        self.assertEqual([path.name for path in (self.root / 'data/questions').iterdir()], ['2027-01-01T12:00:00Z-002'])
+        self.assertIn('Nothing to delete.', self.operate('questions-delete'))
+
+    def test_the_questions_fit_in_the_answer_of_an_operation(self):
+        for number in range(40):
+            self.ask('2027-01-01T10:00:00Z-%03d' % number, 'carte', '%C3%A9' * 1000)
+        answer = self.operate('questions')
+        self.assertLess(len(answer.encode()), 65536)
+        self.assertIn('deletes these 23 questions.\n17 more follow after that.\nok\n', answer)
+        self.assertEqual(self.operate('questions-delete'), 'Deleted: 23\nok\n')
+        self.assertIn('17 in total', self.operate('questions'))
+
+    def test_health_names_a_collector_that_does_not_run(self):
+        self.assertNotIn('Questions', self.operate('health'))
+        with (self.root / 'conf').open('a') as conf:
+            conf.write("KLOKAST_FEATURE_QUESTIONS='true'\n")
+        self.ask('a', 'carte', 'x')
+        (self.run / 'questions.pid').write_text('999999999\n')
+        (self.run / 'questions.error').write_text('awk: no space\n')
+        answer = self.operate('health')
+        self.assertIn('Questions: 1\nThe collector of the questions does not run, so new questions are lost: awk: no space', answer)
 
     def test_the_operations_of_the_manifest_are_the_operations_of_the_program(self):
         manifest = (VM.parent / 'platform-resources.yml').read_text()

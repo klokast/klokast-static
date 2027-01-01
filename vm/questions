@@ -1,0 +1,23 @@
+#!/bin/sh
+# Keep the questions of the visitors: `questions LOG DIRECTORY`, as `darkhttpd`. A page asks the
+# web server for /_question/PAGE/TEXT, which is 404 because the publisher refuses a name that starts
+# with `_`. This program reads the log of the web server from the named pipe LOG, and keeps only the
+# time and the path of such a request, in one file each.
+#
+# The web server waits while the pipe is full, so this program starts no other program for an
+# ordinary request. When it stops, the web server continues, and the operation `health` fails.
+set -eu
+umask 027
+export TZ=UTC
+# Open for reading and writing: the program then sees no end when the web server stops.
+# shellcheck disable=SC2016
+exec awk -v directory="$2" -v most=1000 '
+    { split($0, part, "\"") }   # the web server writes a quote of a visitor as %22
+    part[2] ~ /^GET \/_question\/[a-z0-9-]+\/[^ ]+ HTTP/ {
+        count = "ls \"" directory "\" | wc -l"; kept = most; count | getline kept; close(count)
+        if (kept + 0 >= most) next
+        split(part[2], word, " ")
+        file = directory "/" strftime("%Y-%m-%dT%H:%M:%SZ", systime()) "-" sprintf("%03d", number++ % 1000)
+        print word[2] >file
+        close(file)
+    }' <>"$1"
